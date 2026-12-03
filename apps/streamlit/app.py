@@ -33,7 +33,7 @@ import tiles  # noqa: E402
 import wordclouds  # noqa: E402
 from sixfonia_analytics import config, snapshot, takeout  # noqa: E402
 
-# 動画マスタの配布URL。未設定でも視聴履歴からの推定にフォールバックする。
+# 動画マスタの配布URL（任意）。未設定なら DATA_BASE の videos.json を使う。
 SNAPSHOT_URL = os.environ.get("SNAPSHOT_URL", "")
 
 DISPLAY = {c["name"]: c["display"] for c in config.CHANNELS}
@@ -89,8 +89,6 @@ comment_files = st.sidebar.file_uploader(
 
 st.sidebar.markdown("---")
 theme_mode = st.sidebar.selectbox("画像の背景テーマ", ["デフォルト", "自動"])
-snapshot_url = st.sidebar.text_input("動画マスタのURL（任意）", value=SNAPSHOT_URL,
-                                     placeholder="https://.../data/videos.json")
 
 st.sidebar.markdown("---")
 st.sidebar.caption(
@@ -98,12 +96,11 @@ st.sidebar.caption(
     "保存も外部送信もしませんが、**ブラウザ内だけで完結する処理ではありません**。"
 )
 
-snap = load_snapshot(snapshot_url)
-
-# TOP9 の投稿日・ショート判定に使う動画マスタ。
-# サイドバーの URL が空でも、配信中の videos.json を読む。
-meta_snap = snap or load_snapshot(f"{DATA_BASE}/videos.json")
-video_meta = snapshot.video_map(meta_snap) if meta_snap else {}
+# 動画マスタ。URL は画面に出さず、環境変数 SNAPSHOT_URL か、
+# 未設定なら配信中の videos.json を読む。
+# TOP9 の投稿日・ショート判定と、ワードクラウドのチャンネル判定に使う。
+snap = load_snapshot(SNAPSHOT_URL or f"{DATA_BASE}/videos.json")
+video_meta = snapshot.video_map(snap) if snap else {}
 
 # ============================================================
 # 視聴履歴のパース（両タブで使う）
