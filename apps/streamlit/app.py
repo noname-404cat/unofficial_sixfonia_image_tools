@@ -11,10 +11,12 @@
 
 from __future__ import annotations
 
+import datetime
 import os
 import sys
 from collections import Counter
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import streamlit as st
 
@@ -35,6 +37,11 @@ from sixfonia_analytics import config, snapshot, takeout  # noqa: E402
 SNAPSHOT_URL = os.environ.get("SNAPSHOT_URL", "")
 
 DISPLAY = {c["name"]: c["display"] for c in config.CHANNELS}
+
+JST = ZoneInfo("Asia/Tokyo")
+
+# 新着一覧アプリが配信している静的JSONの置き場所（YouTube API は呼ばない）
+DATA_BASE = os.environ.get("DATA_BASE", "https://unofficial-sixfonia-youtube-tools.vercel.app") + "/data"
 
 
 # ============================================================
@@ -92,6 +99,11 @@ st.sidebar.caption(
 )
 
 snap = load_snapshot(snapshot_url)
+
+# TOP9 の投稿日・ショート判定に使う動画マスタ。
+# サイドバーの URL が空でも、配信中の videos.json を読む。
+meta_snap = snap or load_snapshot(f"{DATA_BASE}/videos.json")
+video_meta = snapshot.video_map(meta_snap) if meta_snap else {}
 
 # ============================================================
 # 視聴履歴のパース（両タブで使う）
@@ -157,12 +169,46 @@ with tab_tiles:
         end_date = col_b.date_input("終了日", value=max_date,
                                     min_value=min_date, max_value=max_date)
 
+        col_c, col_d, col_e = st.columns(3)
+        no_meta = not video_meta
+        exclude_recent = col_c.checkbox(
+            "直近の投稿を除く", value=False, disabled=no_meta,
+            help="実行日の月末日から数えて、直近Nか月に投稿された動画を除きます",
+        )
+        recent_months = col_d.selectbox(
+            "除く範囲", [1, 2, 3, 6], index=1, disabled=no_meta or not exclude_recent,
+            format_func=lambda m: f"直近{m}か月",
+        )
+        exclude_shorts = col_e.checkbox("ショートを除く", value=False, disabled=no_meta)
+        if no_meta:
+            st.caption("動画マスタを取得できないため、投稿日とショートでの絞り込みは使えません。")
+        elif exclude_recent or exclude_shorts:
+            st.caption(
+                "投稿日とショートかどうかがわかるのはシクフォニ7チャンネルの動画だけです。"
+                "それ以外の動画は絞り込まずに表示します。"
+            )
+
+        cutoff = (
+            # Streamlit Cloud は UTC で動くので、実行日は日本時間で決める
+            tiles.recent_cutoff(datetime.datetime.now(JST).date(), recent_months)
+            if exclude_recent and not no_meta else None
+        )
+        subtitle = f"対象期間：{start_date} ～ {end_date}"
+        if cutoff is not None:
+            subtitle += f"（{cutoff} 以前の投稿）"
+        if exclude_shorts and not no_meta:
+            subtitle += "／ショート除く"
+
         if start_date > end_date:
             st.error("開始日は終了日以前にしてください。")
         else:
             filtered = tiles.apply_date_filter(history_df, start_date, end_date)
+            if not no_meta:
+                filtered = tiles.filter_by_video_meta(
+                    filtered, video_meta, cutoff=cutoff, exclude_shorts=exclude_shorts,
+                )
             if filtered.empty:
-                st.warning("指定期間にデータがありません。")
+                st.warning("指定した条件に合う視聴履歴がありません。")
             else:
                 sub_all, sub_channel, sub_url = st.tabs(["全体", "チャンネル別", "URL入力"])
 
@@ -170,7 +216,7 @@ with tab_tiles:
                     tiles.render_result_block(
                         df_source=filtered,
                         image_title="#私を構成するYouTube動画",
-                        subtitle=f"対象期間：{start_date} ～ {end_date}",
+                        subtitle=subtitle,
                         theme=tiles.resolve_theme("デフォルト", None),
                         download_filename="my_core_videos_tile_all.png",
                         empty_message="表示できる動画がありません。",
@@ -187,7 +233,7 @@ with tab_tiles:
                         tiles.render_result_block(
                             df_source=per_channel,
                             image_title=f"#私を構成するYouTube動画（{selected}）",
-                            subtitle=f"対象期間：{start_date} ～ {end_date}",
+                            subtitle=subtitle,
                             theme=tiles.resolve_theme(theme_mode, selected),
                             download_filename=(
                                 f"my_core_videos_tile_{tiles.safe_filename(selected)}.png"
