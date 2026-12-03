@@ -53,8 +53,8 @@ def load_snapshot(url: str) -> dict | None:
         return None
     try:
         return snapshot.load_snapshot(url)
-    except Exception as e:  # ネットワーク断でもアプリは使えるようにする
-        st.warning(f"動画マスタを取得できませんでした: {e}")
+    except Exception:  # ネットワーク断でもアプリは使えるようにする。URL は画面に出さない
+        st.warning("動画の情報を取得できませんでした。時間をおいて開き直してください。")
         return None
 
 
@@ -119,12 +119,12 @@ if history_file is not None:
 # チャンネル判定用のマップ: スナップショット優先、無ければ履歴から推定
 if snap:
     video_channel_map = snapshot.video_channel_map(snap)
-    map_source = f"動画マスタ（{len(snap['videos']):,}本 / 更新 {snap['updated_at'][:16]}）"
+    map_source = "動画IDから判定"
     if snapshot.is_stale(snap):
-        st.warning("動画マスタが36時間以上更新されていません。取得バッチが失敗している可能性があります。")
+        st.warning("動画の情報がしばらく更新されていません。最近の投稿が反映されていない可能性があります。")
 else:
     video_channel_map = channel_map_from_history(history_rows)
-    map_source = "視聴履歴からの推定（動画マスタ未設定）"
+    map_source = "視聴履歴のチャンネル名から推定"
 
 
 # ============================================================
@@ -178,7 +178,7 @@ with tab_tiles:
         )
         exclude_shorts = col_e.checkbox("ショートを除く", value=False, disabled=no_meta)
         if no_meta:
-            st.caption("動画マスタを取得できないため、投稿日とショートでの絞り込みは使えません。")
+            st.caption("動画の情報を取得できないため、投稿日とショートでの絞り込みは使えません。")
         elif exclude_recent or exclude_shorts:
             st.caption(
                 "投稿日とショートかどうかがわかるのはシクフォニ7チャンネルの動画だけです。"
@@ -273,7 +273,7 @@ with tab_cloud:
     elif not video_channel_map:
         st.warning(
             "コメントをチャンネルに割り当てられません。"
-            "動画マスタのURLを設定するか、視聴履歴もあわせてアップロードしてください。"
+            "視聴履歴もあわせてアップロードしてください。"
         )
     else:
         comments = takeout.parse_comments(comment_files)
