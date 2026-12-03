@@ -11,10 +11,12 @@
 
 from __future__ import annotations
 
+import datetime
 import os
 import sys
 from collections import Counter
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import streamlit as st
 
@@ -31,10 +33,15 @@ import tiles  # noqa: E402
 import wordclouds  # noqa: E402
 from sixfonia_analytics import config, snapshot, takeout  # noqa: E402
 
-# 動画マスタの配布URL。未設定でも視聴履歴からの推定にフォールバックする。
+# 動画マスタの配布URL（任意）。未設定なら DATA_BASE の videos.json を使う。
 SNAPSHOT_URL = os.environ.get("SNAPSHOT_URL", "")
 
 DISPLAY = {c["name"]: c["display"] for c in config.CHANNELS}
+
+JST = ZoneInfo("Asia/Tokyo")
+
+# 新着一覧アプリが配信している静的JSONの置き場所（YouTube API は呼ばない）
+DATA_BASE = os.environ.get("DATA_BASE", "https://unofficial-sixfonia-youtube-tools.vercel.app") + "/data"
 
 
 # ============================================================
@@ -46,8 +53,8 @@ def load_snapshot(url: str) -> dict | None:
         return None
     try:
         return snapshot.load_snapshot(url)
-    except Exception as e:  # ネットワーク断でもアプリは使えるようにする
-        st.warning(f"動画マスタを取得できませんでした: {e}")
+    except Exception:  # ネットワーク断でもアプリは使えるようにする。URL は画面に出さない
+        st.warning("動画の情報を取得できませんでした。時間をおいて開き直してください。")
         return None
 
 
@@ -82,8 +89,6 @@ comment_files = st.sidebar.file_uploader(
 
 st.sidebar.markdown("---")
 theme_mode = st.sidebar.selectbox("画像の背景テーマ", ["デフォルト", "自動"])
-snapshot_url = st.sidebar.text_input("動画マスタのURL（任意）", value=SNAPSHOT_URL,
-                                     placeholder="https://.../data/videos.json")
 
 st.sidebar.markdown("---")
 st.sidebar.caption(
@@ -91,7 +96,11 @@ st.sidebar.caption(
     "保存も外部送信もしませんが、**ブラウザ内だけで完結する処理ではありません**。"
 )
 
-snap = load_snapshot(snapshot_url)
+# 動画マスタ。URL は画面に出さず、環境変数 SNAPSHOT_URL か、
+# 未設定なら配信中の videos.json を読む。
+# TOP9 の投稿日・ショート判定と、ワードクラウドのチャンネル判定に使う。
+snap = load_snapshot(SNAPSHOT_URL or f"{DATA_BASE}/videos.json")
+video_meta = snapshot.video_map(snap) if snap else {}
 
 # ============================================================
 # 視聴履歴のパース（両タブで使う）
@@ -110,12 +119,12 @@ if history_file is not None:
 # チャンネル判定用のマップ: スナップショット優先、無ければ履歴から推定
 if snap:
     video_channel_map = snapshot.video_channel_map(snap)
-    map_source = f"動画マスタ（{len(snap['videos']):,}本 / 更新 {snap['updated_at'][:16]}）"
+    map_source = "動画IDから判定"
     if snapshot.is_stale(snap):
-        st.warning("動画マスタが36時間以上更新されていません。取得バッチが失敗している可能性があります。")
+        st.warning("動画の情報がしばらく更新されていません。最近の投稿が反映されていない可能性があります。")
 else:
     video_channel_map = channel_map_from_history(history_rows)
-    map_source = "視聴履歴からの推定（動画マスタ未設定）"
+    map_source = "視聴履歴のチャンネル名から推定"
 
 
 # ============================================================
@@ -157,12 +166,46 @@ with tab_tiles:
         end_date = col_b.date_input("終了日", value=max_date,
                                     min_value=min_date, max_value=max_date)
 
+        col_c, col_d, col_e = st.columns(3)
+        no_meta = not video_meta
+        exclude_recent = col_c.checkbox(
+            "直近の投稿を除く", value=False, disabled=no_meta,
+            help="実行日の月末日から数えて、直近Nか月に投稿された動画を除きます",
+        )
+        recent_months = col_d.selectbox(
+            "除く範囲", [1, 2, 3, 6], index=1, disabled=no_meta or not exclude_recent,
+            format_func=lambda m: f"直近{m}か月",
+        )
+        exclude_shorts = col_e.checkbox("ショートを除く", value=False, disabled=no_meta)
+        if no_meta:
+            st.caption("動画の情報を取得できないため、投稿日とショートでの絞り込みは使えません。")
+        elif exclude_recent or exclude_shorts:
+            st.caption(
+                "投稿日とショートかどうかがわかるのはシクフォニ7チャンネルの動画だけです。"
+                "それ以外の動画は絞り込まずに表示します。"
+            )
+
+        cutoff = (
+            # Streamlit Cloud は UTC で動くので、実行日は日本時間で決める
+            tiles.recent_cutoff(datetime.datetime.now(JST).date(), recent_months)
+            if exclude_recent and not no_meta else None
+        )
+        subtitle = f"対象期間：{start_date} ～ {end_date}"
+        if cutoff is not None:
+            subtitle += f"（{cutoff} 以前の投稿）"
+        if exclude_shorts and not no_meta:
+            subtitle += "／ショート除く"
+
         if start_date > end_date:
             st.error("開始日は終了日以前にしてください。")
         else:
             filtered = tiles.apply_date_filter(history_df, start_date, end_date)
+            if not no_meta:
+                filtered = tiles.filter_by_video_meta(
+                    filtered, video_meta, cutoff=cutoff, exclude_shorts=exclude_shorts,
+                )
             if filtered.empty:
-                st.warning("指定期間にデータがありません。")
+                st.warning("指定した条件に合う視聴履歴がありません。")
             else:
                 sub_all, sub_channel, sub_url = st.tabs(["全体", "チャンネル別", "URL入力"])
 
@@ -170,7 +213,7 @@ with tab_tiles:
                     tiles.render_result_block(
                         df_source=filtered,
                         image_title="#私を構成するYouTube動画",
-                        subtitle=f"対象期間：{start_date} ～ {end_date}",
+                        subtitle=subtitle,
                         theme=tiles.resolve_theme("デフォルト", None),
                         download_filename="my_core_videos_tile_all.png",
                         empty_message="表示できる動画がありません。",
@@ -187,7 +230,7 @@ with tab_tiles:
                         tiles.render_result_block(
                             df_source=per_channel,
                             image_title=f"#私を構成するYouTube動画（{selected}）",
-                            subtitle=f"対象期間：{start_date} ～ {end_date}",
+                            subtitle=subtitle,
                             theme=tiles.resolve_theme(theme_mode, selected),
                             download_filename=(
                                 f"my_core_videos_tile_{tiles.safe_filename(selected)}.png"
@@ -230,7 +273,7 @@ with tab_cloud:
     elif not video_channel_map:
         st.warning(
             "コメントをチャンネルに割り当てられません。"
-            "動画マスタのURLを設定するか、視聴履歴もあわせてアップロードしてください。"
+            "視聴履歴もあわせてアップロードしてください。"
         )
     else:
         comments = takeout.parse_comments(comment_files)
@@ -343,6 +386,9 @@ Google Takeout の **「YouTube と YouTube Music」** から書き出したフ�
 - **視聴履歴には保存期間があります。** Google 側の自動削除設定によって古い分から消えるため、
   エクスポートに含まれるのは直近の一定期間だけのことがあります。
   期間は画面上部に表示しています。
+- **「直近の投稿を除く」「ショートを除く」はシクフォニ7チャンネルの動画にだけ効きます。**
+  投稿日とショートかどうかはシクフォニ7チャンネルの動画一覧で判定するため、それ以外の動画は絞り込まずに表示します。
+  「直近」は実行日の月末日から数えます（例: 12/3 に「直近2か月」を選ぶと、10/31 以前の投稿が残ります）。
 - **コメントは全期間残ります。** 視聴履歴と違って古いものも残っています。
 - **チャンネルの判定は動画IDで行っています。** 履歴の中のチャンネル名は、
   削除・非公開になった動画では欠落するためです。

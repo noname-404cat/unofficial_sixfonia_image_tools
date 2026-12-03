@@ -285,6 +285,45 @@ def apply_date_filter(df: pd.DataFrame, start_date: date, end_date: date) -> pd.
     return df[(dates >= start_date) & (dates <= end_date)].copy()
 
 
+def recent_cutoff(run_date: date, months: int) -> date:
+    """「直近Nか月の投稿を除く」の境目。この日以前の投稿だけ残す。
+
+    基準は実行日の月末日。そこから Nか月さかのぼった月の月末日を返す。
+    例: 2026-12-03 実行・2か月 → 2026-10-31（11〜12月の投稿を除く）
+    """
+    month_end = pd.Timestamp(run_date) + pd.offsets.MonthEnd(0)
+    return (month_end - pd.DateOffset(months=months) + pd.offsets.MonthEnd(0)).date()
+
+
+def filter_by_video_meta(
+    df: pd.DataFrame,
+    video_meta: dict[str, dict],
+    cutoff: Optional[date] = None,
+    exclude_shorts: bool = False,
+) -> pd.DataFrame:
+    """動画マスタの投稿日・ショート判定で履歴を絞る。
+
+    動画マスタに無い動画（シクフォニ以外・削除/非公開・取得前の新着）は
+    投稿日もショートかどうかもわからないので、絞り込まずに残す。
+    """
+    if cutoff is None and not exclude_shorts:
+        return df
+
+    def keep(video_id: str) -> bool:
+        meta = video_meta.get(video_id)
+        if meta is None:
+            return True
+        if exclude_shorts and meta.get("isShort"):
+            return False
+        if cutoff is not None and meta.get("publishedAt"):
+            published = pd.Timestamp(meta["publishedAt"]).tz_convert("Asia/Tokyo").date()
+            if published > cutoff:
+                return False
+        return True
+
+    return df[df["video_id"].map(keep)].copy()
+
+
 def build_top_videos(df: pd.DataFrame, top_n: int = 9) -> pd.DataFrame:
     """
     「自分を構成している動画」なので累積回数ベース。
